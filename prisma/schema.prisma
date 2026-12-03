@@ -1,0 +1,438 @@
+// oneSEVEN platform schema.
+// Every tenant-owned row carries organizationId; queries must always filter by it
+// (see src/lib/auth.ts -> requireSession()).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Core ─────────────────────────────
+
+enum Role {
+  OWNER
+  ADMIN
+  MANAGER
+  AGENT
+  VIEWER
+}
+
+model Organization {
+  id            String         @id @default(cuid())
+  name          String
+  city          String?
+  gstin         String?
+  createdAt     DateTime       @default(now())
+  memberships   Membership[]
+  subscriptions Subscription[]
+  auditLogs     AuditLog[]
+  invites       Invite[]
+
+  // My School
+  years      AcademicYear[]
+  classes    SchoolClass[]
+  subjects   Subject[]
+  students   Student[]
+  enquiries  Enquiry[]
+  feeItems   FeeItem[]
+  feePayments FeePayment[]
+  exams      Exam[]
+  circulars  Circular[]
+  counters   Counter[]
+}
+
+model User {
+  id           String       @id @default(cuid())
+  name         String
+  email        String       @unique
+  phone        String?
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+  sessions     Session[]
+
+  resets        PasswordReset[]
+  loginCodes    LoginCode[]
+
+  classTeacherOf Section[]
+}
+
+model Membership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  role           Role         @default(AGENT)
+  createdAt      DateTime     @default(now())
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+}
+
+model Session {
+  id             String   @id // sha256 of the cookie token
+  userId         String
+  organizationId String
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+enum Plan {
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  CANCELLED
+}
+
+model Subscription {
+  id             String             @id @default(cuid())
+  organizationId String
+  appKey         String // e.g. "capital", "my-school" (see src/lib/apps.ts)
+  plan           Plan               @default(STARTER)
+  status         SubscriptionStatus @default(TRIAL)
+  startedAt      DateTime           @default(now())
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, appKey])
+}
+
+model AuditLog {
+  id             String       @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         String // e.g. "lead.create", "lead.stage"
+  entity         String
+  entityId       String?
+  detail         Json?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+
+
+
+
+
+
+
+
+
+
+
+// ─────────────────────── Email-based auth ───────────────────────
+
+model Invite {
+  id             String       @id @default(cuid())
+  organizationId String
+  email          String
+  name           String?
+  role           Role         @default(AGENT)
+  tokenHash      String       @unique
+  invitedById    String?
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, email])
+}
+
+model PasswordReset {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model LoginCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+/// Every email the platform sends. Doubles as the dev outbox when no SMTP server is configured.
+model OutboundEmail {
+  id        String   @id @default(cuid())
+  to        String
+  subject   String
+  text      String
+  status    String // sent | logged | failed
+  error     String?
+  createdAt DateTime @default(now())
+
+  @@index([to, createdAt])
+}
+
+// ─────────────────────────── My School ──────────────────────────
+
+/// Sequential numbers per organisation and series (admission numbers, fee receipts per year).
+model Counter {
+  organizationId String
+  series         String
+  next           Int          @default(1)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, series])
+}
+
+model AcademicYear {
+  id             String       @id @default(cuid())
+  organizationId String
+  name           String // e.g. 2026-27
+  startDate      DateTime
+  endDate        DateTime
+  current        Boolean      @default(false)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  feeItems       FeeItem[]
+  exams          Exam[]
+
+  @@unique([organizationId, name])
+}
+
+model SchoolClass {
+  id             String       @id @default(cuid())
+  organizationId String
+  name           String // e.g. Nursery, Class 1 … Class 10
+  position       Int
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sections       Section[]
+  feeItems       FeeItem[]
+  enquiries      Enquiry[]
+  papers         ExamPaper[]
+
+  @@unique([organizationId, name])
+}
+
+model Section {
+  id             String       @id @default(cuid())
+  classId        String
+  name           String // A, B, C
+  classTeacherId String?
+  class          SchoolClass  @relation(fields: [classId], references: [id], onDelete: Cascade)
+  classTeacher   User?        @relation(fields: [classTeacherId], references: [id], onDelete: SetNull)
+  students       Student[]
+  attendance     AttendanceDay[]
+
+  @@unique([classId, name])
+}
+
+model Subject {
+  id             String       @id @default(cuid())
+  organizationId String
+  name           String
+  position       Int          @default(0)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  papers         ExamPaper[]
+
+  @@unique([organizationId, name])
+}
+
+enum StudentStatus {
+  ACTIVE
+  LEFT
+}
+
+model Student {
+  id             String        @id @default(cuid())
+  organizationId String
+  admissionNo    String
+  name           String
+  gender         String?
+  dob            DateTime?
+  sectionId      String?
+  rollNo         Int?
+  fatherName     String?
+  motherName     String?
+  guardianPhone  String
+  guardianEmail  String?
+  address        String?
+  concessionPct  Decimal       @default(0) @db.Decimal(5, 2) // e.g. sibling or staff-ward concession on all fees
+  concessionNote String?
+  status         StudentStatus @default(ACTIVE)
+  admittedOn     DateTime
+  createdAt      DateTime      @default(now())
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  section        Section?      @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+  payments       FeePayment[]
+  attendance     AttendanceMark[]
+  marks          Mark[]
+  enquiry        Enquiry?
+
+  @@unique([organizationId, admissionNo])
+  @@index([organizationId, sectionId])
+}
+
+enum EnquiryStatus {
+  NEW
+  VISITED
+  ADMITTED
+  CLOSED
+}
+
+model Enquiry {
+  id             String        @id @default(cuid())
+  organizationId String
+  studentName    String
+  classId        String?
+  parentName     String
+  phone          String
+  email          String?
+  source         String?
+  notes          String?
+  followUpOn     DateTime?
+  status         EnquiryStatus @default(NEW)
+  closedReason   String?
+  studentId      String?       @unique
+  createdAt      DateTime      @default(now())
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  class          SchoolClass?  @relation(fields: [classId], references: [id], onDelete: SetNull)
+  student        Student?      @relation(fields: [studentId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status])
+}
+
+/// One fee instalment for a class in a year, e.g. "Tuition – Term 1", ₹18,000 due 10 Jun.
+model FeeItem {
+  id             String       @id @default(cuid())
+  organizationId String
+  yearId         String
+  classId        String
+  name           String
+  amount         Decimal      @db.Decimal(12, 2)
+  dueDate        DateTime
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  year           AcademicYear @relation(fields: [yearId], references: [id], onDelete: Cascade)
+  class          SchoolClass  @relation(fields: [classId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, yearId, classId])
+}
+
+model FeePayment {
+  id             String       @id @default(cuid())
+  organizationId String
+  studentId      String
+  receiptNo      String
+  amount         Decimal      @db.Decimal(12, 2)
+  method         String // CASH, UPI, CHEQUE, BANK_TRANSFER, CARD
+  reference      String?
+  paidOn         DateTime
+  cancelledAt    DateTime?
+  cancelReason   String?
+  recordedById   String?
+  createdAt      DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  student        Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, receiptNo])
+  @@index([organizationId, paidOn])
+}
+
+/// Attendance taken for one section on one day. Marks are stored for every student.
+model AttendanceDay {
+  id         String           @id @default(cuid())
+  sectionId  String
+  date       DateTime         @db.Date
+  takenById  String?
+  takenAt    DateTime         @default(now())
+  notifiedAt DateTime?
+  section    Section          @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  marks      AttendanceMark[]
+
+  @@unique([sectionId, date])
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE
+  LEAVE
+}
+
+model AttendanceMark {
+  id        String           @id @default(cuid())
+  dayId     String
+  studentId String
+  status    AttendanceStatus
+  day       AttendanceDay    @relation(fields: [dayId], references: [id], onDelete: Cascade)
+  student   Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([dayId, studentId])
+  @@index([studentId])
+}
+
+model Exam {
+  id             String       @id @default(cuid())
+  organizationId String
+  yearId         String
+  name           String // e.g. Unit Test 1, Half-yearly, Annual
+  startsOn       DateTime?
+  published      Boolean      @default(false)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  year           AcademicYear @relation(fields: [yearId], references: [id], onDelete: Cascade)
+  papers         ExamPaper[]
+}
+
+model ExamPaper {
+  id        String      @id @default(cuid())
+  examId    String
+  classId   String
+  subjectId String
+  maxMarks  Int
+  exam      Exam        @relation(fields: [examId], references: [id], onDelete: Cascade)
+  class     SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  subject   Subject     @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  marks     Mark[]
+
+  @@unique([examId, classId, subjectId])
+}
+
+model Mark {
+  id        String    @id @default(cuid())
+  paperId   String
+  studentId String
+  marks     Decimal?  @db.Decimal(6, 2)
+  absent    Boolean   @default(false)
+  paper     ExamPaper @relation(fields: [paperId], references: [id], onDelete: Cascade)
+  student   Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([paperId, studentId])
+}
+
+model Circular {
+  id             String       @id @default(cuid())
+  organizationId String
+  title          String
+  body           String
+  audience       String // "all", "class:<id>", "section:<id>"
+  audienceLabel  String
+  recipients     Int
+  sentById       String?
+  sentAt         DateTime     @default(now())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, sentAt])
+}
