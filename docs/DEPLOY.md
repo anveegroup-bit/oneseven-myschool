@@ -6,7 +6,7 @@ The app needs Node 22 and a PostgreSQL 16 database.
 
 ## Option A – Render (test server, about 10 minutes)
 
-1. Sign in at render.com with GitHub and allow access to `anveegroup-bit/oneseven-school`.
+1. Sign in at render.com with GitHub and allow access to `anveegroup-bit/oneseven-myschool`.
 2. **New → Blueprint**, pick the repository, and **Apply**. Render reads `render.yaml` and creates:
    - `oneseven-school` web service (Singapore, Starter plan)
    - `oneseven-school-db` PostgreSQL 16 (Singapore, Basic plan)
